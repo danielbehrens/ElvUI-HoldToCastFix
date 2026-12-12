@@ -18,6 +18,15 @@ local stateFrame = CreateFrame("Frame", "HoldToCastFixStateDriver", UIParent, "S
 stateFrame:SetFrameRef("bindingFrame", bindingFrameBar1)
 HoldToCastFix.stateFrame = stateFrame
 
+-- Blizzard's ActionButton1-12, which the ACTIONBUTTON bindings press.  The
+-- secure handler needs references to put them on the page ElvUI is showing.
+for i = 1, 12 do
+    local button = _G["ActionButton" .. i]
+    if button then
+        stateFrame:SetFrameRef("ab" .. i, button)
+    end
+end
+
 -- Mapping: ElvUI bar number -> keybind target prefix
 local barToBindTarget = {
     [1]  = "ACTIONBUTTON",
@@ -129,6 +138,21 @@ local function GetPagingConditions()
         conditions = conditions .. "[vehicleui] 0; [possessbar] 0; "
     end
 
+    -- The conditions below are in the same order ElvUI builds its own bar 1
+    -- paging (AB.barDefaults.bar1.conditions, then the class paging, then the
+    -- default page), so the page tracked here is the page ElvUI shows.
+
+    -- Temp shapeshift bar (quest transformations, etc.)
+    if GetTempShapeshiftBarIndex then
+        conditions = conditions .. format("[shapeshift] %d; ", GetTempShapeshiftBarIndex())
+    end
+
+    -- Manual bar switching
+    conditions = conditions .. "[bar:2] 2; [bar:3] 3; [bar:4] 4; [bar:5] 5; [bar:6] 6; "
+
+    -- Rogue Shadow Dance / special bonusbar:5
+    conditions = conditions .. "[bonusbar:5] 11; "
+
     -- Class-specific paging from ElvUI config (produces actual page numbers)
     -- e.g. Druid: "[bonusbar:1,nostealth] 7; [bonusbar:1,stealth] 8; ..."
     -- Modifier-only conditions get negated so the state handler can clear bindings.
@@ -145,17 +169,6 @@ local function GetPagingConditions()
         end
     end
 
-    -- Temp shapeshift bar (quest transformations, etc.)
-    if GetTempShapeshiftBarIndex then
-        conditions = conditions .. format("[shapeshift] %d; ", GetTempShapeshiftBarIndex())
-    end
-
-    -- Manual bar switching
-    conditions = conditions .. "[bar:2] 2; [bar:3] 3; [bar:4] 4; [bar:5] 5; [bar:6] 6; "
-
-    -- Rogue Shadow Dance / special bonusbar:5
-    conditions = conditions .. "[bonusbar:5] 11; "
-
     -- Default: page 1
     conditions = conditions .. "1"
 
@@ -168,8 +181,31 @@ end
 -- bindings and lets ElvUI handle.
 -- For form paging (page >= 1), bindings stay active — the engine-side page
 -- is updated by ActionBarController so ACTIONBUTTON bindings fire correctly.
-stateFrame:SetAttribute("_onstate-htcfpage", [[
-    local page = tonumber(newstate)
+--
+-- While bindings are active the handler also sets "actionpage" on Blizzard's
+-- ActionButton1-12 to the page ElvUI is showing.  Without it those buttons
+-- inherit their page from MainActionBar, which only follows forms and stances
+-- when Blizzard's ActionBarController update lands; when it does not, every
+-- form casts the page 1 spell.  A page set on the button itself wins over the
+-- bar's, so the slot that fires is always the slot ElvUI displays.
+--
+-- The snippet reads the state from the attribute rather than from the
+-- handler's argument so EnableStateDriver can run the same code on demand.
+local PAGE_STATE_SNIPPET = [[
+    local page = tonumber(self:GetAttribute("state-htcfpage"))
+
+    -- Put ActionButton1-12 on ElvUI's page, or hand them back to Blizzard's
+    -- own paging (nil) while bar 1 is on a page we do not drive.
+    local buttonPage = nil
+    if page and page > 0 then
+        buttonPage = page
+    end
+    for i = 1, 12 do
+        local button = self:GetFrameRef("ab" .. i)
+        if button then
+            button:SetAttribute("actionpage", buttonPage)
+        end
+    end
 
     if not page or page <= 0 then
         -- Vehicle/override/possess (0) or modifier-paged (negative):
@@ -181,7 +217,8 @@ stateFrame:SetAttribute("_onstate-htcfpage", [[
     end
 
     self:CallMethod("OnSecureStateChanged")
-]])
+]]
+stateFrame:SetAttribute("_onstate-htcfpage", PAGE_STATE_SNIPPET)
 
 -- Lua callback: handles bar1 paging state changes.
 -- page == 0: vehicle/override — bindings cleared by secure handler
@@ -328,8 +365,14 @@ function HoldToCastFix:EnableStateDriver()
         local conds = GetPagingConditions()
         DebugLog("EnableStateDriver: registering")
         RegisterStateDriver(stateFrame, "htcfpage", conds)
-        -- RegisterStateDriver fires _onstate- immediately, which handles
-        -- the initial state.
+        -- The driver only runs _onstate- when the value changes, and a
+        -- re-registration with bar 1 still on the same page changes nothing.
+        -- Apply the current state explicitly so the button pages and the
+        -- bindings are right after every rebuild.  Only reached out of combat
+        -- (ApplyBindings defers in combat); the check is a guard.
+        if not InCombatLockdown() then
+            stateFrame:Execute(PAGE_STATE_SNIPPET)
+        end
     else
         self:DisableStateDriver()
     end
@@ -339,6 +382,19 @@ function HoldToCastFix:DisableStateDriver()
     if self.stateDriverActive then
         UnregisterStateDriver(stateFrame, "htcfpage")
         self.stateDriverActive = false
+
+        -- Give ActionButton1-12 back their default paging.  Only reached out
+        -- of combat (ApplyBindings defers in combat); the check is a guard.
+        if not InCombatLockdown() then
+            stateFrame:Execute([[
+                for i = 1, 12 do
+                    local button = self:GetFrameRef("ab" .. i)
+                    if button then
+                        button:SetAttribute("actionpage", nil)
+                    end
+                end
+            ]])
+        end
     end
 end
 
