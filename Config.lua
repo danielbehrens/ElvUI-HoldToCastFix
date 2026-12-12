@@ -36,16 +36,65 @@ local function GetEnabledBarString()
     return #barList > 0 and table.concat(barList, ", ") or "none"
 end
 
--- Minimap button positioning
+-- Minimap button positioning.
+-- The button sits just outside the minimap's edge, whatever its size or shape.
+-- UI addons that reshape the minimap (ElvUI makes it square) report the shape
+-- through the GetMinimapShape() convention.  For each shape this lists which
+-- corners are rounded, in the order bottom-right, bottom-left, top-right,
+-- top-left.
+local MINIMAP_BUTTON_GAP = 5
+local MINIMAP_ROUND_CORNERS = {
+    ["ROUND"]                 = { true,  true,  true,  true  },
+    ["SQUARE"]                = { false, false, false, false },
+    ["CORNER-TOPLEFT"]        = { false, false, false, true  },
+    ["CORNER-TOPRIGHT"]       = { false, false, true,  false },
+    ["CORNER-BOTTOMLEFT"]     = { false, true,  false, false },
+    ["CORNER-BOTTOMRIGHT"]    = { true,  false, false, false },
+    ["SIDE-LEFT"]             = { false, true,  false, true  },
+    ["SIDE-RIGHT"]            = { true,  false, true,  false },
+    ["SIDE-TOP"]              = { false, false, true,  true  },
+    ["SIDE-BOTTOM"]           = { true,  true,  false, false },
+    ["TRICORNER-TOPLEFT"]     = { false, true,  true,  true  },
+    ["TRICORNER-TOPRIGHT"]    = { true,  false, true,  true  },
+    ["TRICORNER-BOTTOMLEFT"]  = { true,  true,  false, true  },
+    ["TRICORNER-BOTTOMRIGHT"] = { true,  true,  true,  false },
+}
+
+-- Offset from the minimap's centre for a button at the given angle (radians).
+local function GetMinimapButtonOffset(angle)
+    local dx, dy = math.cos(angle), math.sin(angle)
+    local halfW = Minimap:GetWidth() / 2 + MINIMAP_BUTTON_GAP
+    local halfH = Minimap:GetHeight() / 2 + MINIMAP_BUTTON_GAP
+
+    local corner = 1
+    if dx < 0 then corner = corner + 1 end
+    if dy > 0 then corner = corner + 2 end
+
+    local shape = GetMinimapShape and GetMinimapShape() or "ROUND"
+    local rounded = MINIMAP_ROUND_CORNERS[shape] or MINIMAP_ROUND_CORNERS["ROUND"]
+    if rounded[corner] then
+        return dx * halfW, dy * halfH
+    end
+
+    -- Square corner: stretch the direction until it meets the nearer of the
+    -- side edge and the top/bottom edge, so the button slides along them.
+    local reach = math.huge
+    if dx ~= 0 then reach = math.min(reach, halfW / math.abs(dx)) end
+    if dy ~= 0 then reach = math.min(reach, halfH / math.abs(dy)) end
+    return dx * reach, dy * reach
+end
+
+local function SetMinimapButtonAngle(angle)
+    local x, y = GetMinimapButtonOffset(angle)
+    minimapButton:ClearAllPoints()
+    minimapButton:SetPoint("CENTER", Minimap, "CENTER", x, y)
+end
+
 local function UpdateMinimapButtonPosition()
     if not minimapButton then return end
     local db = HoldToCastFixDB
     if not db or not db.minimap then return end
-    local angle = math.rad(db.minimap.angle or 220)
-    local radius = 80
-    local x = math.cos(angle) * radius
-    local y = math.sin(angle) * radius
-    minimapButton:SetPoint("CENTER", Minimap, "CENTER", x, y)
+    SetMinimapButtonAngle(math.rad(db.minimap.angle or 220))
 end
 
 local function CreateMinimapButton()
@@ -141,17 +190,18 @@ local function CreateMinimapButton()
             local cx, cy = GetCursorPosition()
             local scale = Minimap:GetEffectiveScale()
             cx, cy = cx / scale, cy / scale
-            local angle = math.atan2(cy - my, cx - mx)
-            local radius = 80
-            local x = math.cos(angle) * radius
-            local y = math.sin(angle) * radius
-            self:ClearAllPoints()
-            self:SetPoint("CENTER", Minimap, "CENTER", x, y)
+            SetMinimapButtonAngle(math.atan2(cy - my, cx - mx))
         end
     end)
 
     minimapButton = btn
     UpdateMinimapButtonPosition()
+
+    -- Another addon may size or reshape the minimap after we are created
+    -- (ElvUI does at login), so follow it.
+    Minimap:HookScript("OnSizeChanged", UpdateMinimapButtonPosition)
+    btn:RegisterEvent("PLAYER_ENTERING_WORLD")
+    btn:SetScript("OnEvent", UpdateMinimapButtonPosition)
 
     local db = HoldToCastFixDB
     if db and db.minimap and db.minimap.show then
